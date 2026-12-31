@@ -11,19 +11,14 @@ parse()
   ├── getDefaultOptions()              ← O(1) — small object merge
   ├── parseToShortcode(text)?          ← O(N · M) where N = text length, M = catalog size
   ├── parseToUnicode(text)?            ← O(K · M_avg) where K = #shortcodes in text
-  └── __parseEmojiToHtml(text)?        ← O(E + N · E) where E = #emoji entities
+  └── __parseEmojiToHtml(text)?        ← O(N + E) where E = #emoji entities
 ```
 
 For typical inputs (a chat message with 1–10 emojis), the whole pipeline runs in under a millisecond. The catalog lookups are O(1) on direct slug hits and O(M) on keyword-scan fallbacks.
 
-### `parseToShortcode` is the slowest
+### `parseToShortcode` matching
 
-It builds a single regex from `Object.keys(emojiLibJsonData).join('|')` — a 1914-alternation pattern — and runs `text.matchAll` over it. Two costs:
-
-1. **RegExp construction** is O(M) and happens **on every call**. With 1914 alternates and the keycap escape, this is the dominant cost for short inputs
-2. **Matching** is O(N · M) in the worst case (alternation regexes don't backtrack as efficiently as character classes)
-
-If a consumer calls `parseToShortcode` in a hot loop, **the regex construction dominates**. Caching it would help but introduces stateful behavior — currently the package recreates it every call.
+The parser builds a single regular expression when the module loads. It escapes catalog keys and orders longer sequences before their prefixes. A single replacement pass converts each match to its slug without rescanning the generated shortcodes.
 
 ### Catalog lookup priority
 
@@ -40,7 +35,7 @@ For canonical slugs the fast path always wins. For dialect aliases (`:thumbsup:`
 | ---------------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------- |
 | Catalog as static JSON import            | `import emojiLibJson from './lib/emoji-lib.json'` | Bundlers inline it as a JS object literal — no JSON.parse at runtime |
 | Single Twemoji parse per HTML conversion | `__parseEmojiToHtml`                              | Twemoji is the slowest single op; calling it twice is wasted work    |
-| `entitiesFound` dedup                    | `__parseEmojiToHtml`                              | Same emoji appearing 5× → 1 regex replace, not 5                     |
+| Source offsets for HTML                  | `__parseEmojiToHtml`                              | Generated markup is never searched for later emoji                  |
 | Two-tier shortcode lookup                | `getEmojiObjectByShortcode`                       | Slug path is O(1); keyword scan only when needed                     |
 | Frozen-by-convention catalog             | `emojiLibJsonData`                                | Consumers can safely cache references; nothing mutates               |
 
@@ -48,7 +43,6 @@ For canonical slugs the fast path always wins. For dialect aliases (`:thumbsup:`
 
 | Not done                                       | Reason                                                                                           |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| RegExp caching for `parseToShortcode`          | Adds stateful module-level cache; tests pass without it; speeds matter only in tight loops       |
 | Inverted keyword index (`{ keyword: emoji }`)  | Doubles memory of the catalog (~5 MB resident) for marginal speedup; current scan is fast enough |
 | Streaming/chunked parsing for very long inputs | Unrealistic input size for this package's domain (chat messages, blog posts)                     |
 | Web Worker offload                             | Not the package's job — consumers can `worker.postMessage(text)` themselves                      |
@@ -122,7 +116,7 @@ We don't have a wired-up benchmark suite. Rough numbers from manual measurement 
 | `parse('hello')`                               | No emojis                           | < 0.1 ms                               |
 | `parse('hello :smile: 🚀')`                    | 2 emojis, 1 shortcode               | ~0.3 ms                                |
 | `parse(<200 char chat message with 5 emojis>)` | Realistic chat                      | ~0.5 ms                                |
-| `parseToShortcode('🚀 ⭐️ ❤️ 😎 🔥')`           | 5 unicodes                          | ~0.8 ms (regex construction dominates) |
+| `parseToShortcode('🚀 ⭐️ ❤️ 😎 🔥')`           | 5 unicodes                          | ~0.8 ms (before regex caching) |
 | `parseToShortcode(<1 KB text>)`                | Same alternation regex, longer scan | ~1.5 ms                                |
 | `parseToHtml(<1 KB text with 20 emojis>)`      | Full pipeline                       | ~2 ms                                  |
 
@@ -150,7 +144,7 @@ node --prof -e "const u = require('./dist/index.js'); for (let i = 0; i < 10000;
 node --prof-process isolate-*.log
 ```
 
-The output will show you which functions dominate. Expected: `RegExp.prototype[@@matchAll]` and the alternation regex construction in `parseToShortcode` — confirming the analysis above.
+Check the profile for time spent in the matching and replacement callbacks. Measure module initialization separately from repeated calls.
 
 For browser perf, Chrome DevTools' Performance panel works on bundles built by `pnpm run build:dev` (production minification obscures function names).
 
