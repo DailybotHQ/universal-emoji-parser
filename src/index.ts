@@ -8,6 +8,15 @@ import type { EmojiLibJsonType, EmojiParseOptionsType, EmojiType, TwemojiEntity,
 export const DEFAULT_EMOJI_CDN: string = 'https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/svg/'
 export const emojiLibJsonData: EmojiLibJsonType = emojiLibJson
 
+// Match joined emoji before their shorter prefixes, treating keycaps literally.
+const unicodePattern = new RegExp(
+  Object.keys(emojiLibJsonData)
+    .sort((a, b) => b.length - a.length)
+    .map((emoji) => emoji.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|'),
+  'g'
+)
+
 /**
  * Parse text with emoji support
  * @return {string}
@@ -42,25 +51,22 @@ const uEmojiParser: UEmojiParserType = {
     return options
   },
   __parseEmojiToHtml(text: string, emojiCDN?: string): string {
-    // Parse text to identify Twemoji entities
     const entities: Array<TwemojiEntity> = parse(text)
-    // Track processed entities to avoid duplicates
-    const entitiesFound: Array<string> = []
-    entities.forEach((entity: TwemojiEntity) => {
-      if (!entitiesFound.includes(entity.text)) {
-        entitiesFound.push(entity.text)
-        let emojiUrl: string = entity.url
-        // Replace default CDN URL with custom CDN if provided
-        if (emojiCDN) {
-          const cdnRegex: RegExp = new RegExp(DEFAULT_EMOJI_CDN, 'gi')
-          emojiUrl = emojiUrl.replace(cdnRegex, emojiCDN)
-        }
-        // Insert emoji image tag into text
-        const regex = new RegExp(entity.text, 'g')
-        text = text.replace(regex, `<img class="emoji" alt="${entity.text}" src="${emojiUrl}"/>`)
-      }
-    })
-    return text
+    let result = ''
+    let cursor = 0
+    for (const [index, entity] of entities.entries()) {
+      if (!entity.url) continue
+
+      const [start, end] = entity.indices
+      const next = entities[index + 1]
+      // Twemoji may report a trailing variation selector as a separate entity.
+      const selector = next && !next.url && next.indices[0] === end && next.text === '\uFE0F' ? next.text : ''
+      const emojiUrl = emojiCDN ? entity.url.replace(DEFAULT_EMOJI_CDN, () => emojiCDN) : entity.url
+      result += text.slice(cursor, start)
+      result += `<img class="emoji" alt="${entity.text}${selector}" src="${emojiUrl}"/>`
+      cursor = end + selector.length
+    }
+    return result + text.slice(cursor)
   },
   parseToHtml(text: string, emojiCDN?: string): string {
     text = this.parseToUnicode(text)
@@ -82,21 +88,7 @@ const uEmojiParser: UEmojiParserType = {
     return text
   },
   parseToShortcode(text: string): string {
-    const emojiLibJsonData: EmojiLibJsonType = emojiLibJson
-    const emojisUnicodesList: Array<string> = Object.keys(emojiLibJsonData)
-    let regexText: string = `(${emojisUnicodesList.join('|')})`
-    regexText = regexText.replace(/\*️⃣/g, '\\*️⃣')
-    const regexUnicodes = new RegExp(regexText, 'ig')
-    const matches: IterableIterator<RegExpMatchArray> = text.matchAll(regexUnicodes)
-    for (const match of matches) {
-      const emoji: EmojiType = emojiLibJsonData[match[0]]
-      if (emoji) {
-        const unicodeRegExp: RegExp = new RegExp(emoji.char, 'ig')
-        text = text.replace(unicodeRegExp, `:${emoji.slug}:`)
-      }
-    }
-
-    return text
+    return text.replace(unicodePattern, (emoji) => `:${emojiLibJsonData[emoji].slug}:`)
   },
   parse(text: string, options?: EmojiParseOptionsType): string {
     const optionsResult: EmojiParseOptionsType = this.getDefaultOptions(options)

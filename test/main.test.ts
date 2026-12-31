@@ -3,6 +3,30 @@ import uEmojiParser from '../src/index'
 
 describe('Test emoji parser', () => {
   describe('Using default options', () => {
+    it('renders keycaps literally and preserves repeated occurrences', () => {
+      const star =
+        '<img class="emoji" alt="*️⃣" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/svg/2a-20e3.svg"/>'
+      const hash =
+        '<img class="emoji" alt="#️⃣" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/svg/23-20e3.svg"/>'
+      expect(uEmojiParser.parse('Press *️⃣ then #️⃣')).toBe(`Press ${star} then ${hash}`)
+      expect(uEmojiParser.parse(':keycap_asterisk:*️⃣')).toBe(star + star)
+      expect(uEmojiParser.parseToShortcode('*️⃣')).toBe(':keycap_asterisk:')
+    })
+
+    it('matches full joined emoji even when their base appears first', () => {
+      expect(uEmojiParser.parseToShortcode('👨 😶‍🌫️ 👨‍🦰')).toBe(':man: :face_in_clouds: :man_red_hair:')
+      const html = uEmojiParser.parse('👨 👨‍🦰')
+      expect(html.match(/<img /g)).toHaveLength(2)
+      expect(html).toContain('alt="👨‍🦰"')
+    })
+
+    it('keeps the infinity variation selector in the same image', () => {
+      const image =
+        '<img class="emoji" alt="♾️" src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/svg/267e.svg"/>'
+      expect(uEmojiParser.parse('♾️')).toBe(image)
+      expect(uEmojiParser.parse(':infinity:')).toBe(image)
+    })
+
     it('should parse emojis from unicode', () => {
       // (1) Smile 😀
       let text: string = '😀'
